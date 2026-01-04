@@ -1,0 +1,93 @@
+import pandas as pd
+import time
+from mlxtend.preprocessing import TransactionEncoder
+from mlxtend.frequent_patterns import fpgrowth, association_rules
+
+# ==========================================
+# CONFIGURARE OPTIMIZATĂ PENTRU DATE DENSE
+# ==========================================
+FILE_PATH = 'consumption_user.csv'
+
+# Setăm un suport mult mai mare pentru a evita explozia memoriei
+# 0.35 înseamnă că o combinație trebuie să apară la 35% din populație.
+# (Dată fiind densitatea datelor tale cu sare/pâine la 90%, 0.35 este un filtru sigur)
+MIN_SUPPORT = 0.35 
+
+MIN_CONFIDENCE = 0.6
+MIN_LIFT = 1.1
+
+def run_safe_analysis():
+    print(f"--- Începere Analiză Sigură pe '{FILE_PATH}' ---")
+    
+    # 1. ÎNCĂRCARE DATE
+    try:
+        df = pd.read_csv(FILE_PATH, encoding='utf-8')
+    except:
+        df = pd.read_csv(FILE_PATH, encoding='latin1')
+        
+    print(f"Date încărcate. Linii totale: {df.shape[0]}")
+
+    # 2. CURĂȚARE ȘI SIMPLIFICARE
+    # Folosim numele simplificat (fără detalii tehnice după virgulă)
+    df['FoodItem'] = df['FOODEX2_INGR_DESCR'].apply(
+        lambda x: x.split(',')[0].strip() if isinstance(x, str) else str(x)
+    )
+    
+    # Eliminăm duplicatele per persoană (binar)
+    df_basket = df[['SUBJECT', 'FoodItem']].drop_duplicates()
+    
+    # 3. STATISTICI PRELIMINARE (pentru a înțelege densitatea)
+    num_subiecti = df_basket['SUBJECT'].nunique()
+    top_items = df_basket['FoodItem'].value_counts() / num_subiecti
+    print(f"\nNumăr subiecți: {num_subiecti}")
+    print("Top 5 alimente cele mai frecvente (Suport individual):")
+    print(top_items.head(5))
+    
+    # 4. PREGĂTIRE TRANZACȚII
+    transactions = df_basket.groupby('SUBJECT')['FoodItem'].apply(list).tolist()
+    
+    te = TransactionEncoder()
+    te_ary = te.fit(transactions).transform(transactions)
+    df_transformed = pd.DataFrame(te_ary, columns=te.columns_)
+    
+    # 5. RULARE FP-GROWTH (Cu verificare de siguranță)
+    print(f"\nSe rulează FP-Growth cu min_support={MIN_SUPPORT}...")
+    start_time = time.time()
+    
+    frequent_itemsets = fpgrowth(df_transformed, min_support=MIN_SUPPORT, use_colnames=True)
+    
+    duration = time.time() - start_time
+    count = len(frequent_itemsets)
+    print(f"-> Gata în {duration:.2f} secunde.")
+    print(f"-> Itemset-uri frecvente găsite: {count}")
+    
+    if count > 20000:
+        print("AVERTISMENT: Încă sunt foarte multe itemset-uri. Generarea regulilor ar putea dura.")
+    
+    if frequent_itemsets.empty:
+        print("Nu s-au găsit seturi. Scade MIN_SUPPORT.")
+        return
+
+    # 6. GENERARE REGULI
+    print(f"Se generează reguli (min_conf={MIN_CONFIDENCE})...")
+    rules = association_rules(frequent_itemsets, metric="confidence", min_threshold=MIN_CONFIDENCE)
+    
+    # Filtrăm și după Lift
+    rules = rules[rules['lift'] >= MIN_LIFT]
+    rules = rules.sort_values(by='lift', ascending=False)
+    
+    print(f"\n=== REZULTATE: {len(rules)} reguli generate ===")
+    
+    if not rules.empty:
+        # Afișăm top 10 cele mai interesante
+        cols = ['antecedents', 'consequents', 'support', 'confidence', 'lift']
+        print(rules[cols].head(10))
+        
+        # Salvare
+        rules.to_csv('Reguli_FAO_Final.csv', index=False)
+        print("\nRezultatele au fost salvate în 'Reguli_FAO_Final.csv'.")
+    else:
+        print("Nicio regulă nu a trecut filtrele de Confidență/Lift.")
+
+if __name__ == "__main__":
+    run_safe_analysis()
